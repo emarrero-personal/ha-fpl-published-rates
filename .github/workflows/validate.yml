@@ -41,11 +41,54 @@ jobs:
           runtime_requirements.write_text("\n".join(manifest["requirements"]) + "\n")
           PY
       - name: Audit runtime, test, and tooling dependency chains
-        run: >-
-          python -m pip_audit --strict
-          -r "$RUNNER_TEMP/fpl-runtime-requirements.txt"
-          -r requirements-test.txt
-          -r requirements-security.txt
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          # Temporary exception: Home Assistant pins orjson 3.13.0.
+          # Remove when Home Assistant adopts a version fixing these advisories.
+          allowed = {
+              "PYSEC-2026-4403",
+              "PYSEC-2026-4404",
+              "PYSEC-2026-4405",
+              "PYSEC-2026-4406",
+          }
+          result = subprocess.run(
+              [
+                  sys.executable, "-m", "pip_audit", "--strict", "--format=json",
+                  "-r", os.path.join(os.environ["RUNNER_TEMP"], "fpl-runtime-requirements.txt"),
+                  "-r", "requirements-test.txt",
+                  "-r", "requirements-security.txt",
+              ],
+              capture_output=True, text=True,
+          )
+          print(result.stdout, end="")
+          print(result.stderr, end="", file=sys.stderr)
+          if result.returncode != 1:
+              sys.exit(result.returncode)
+
+          report = json.loads(result.stdout)
+          ignored = 0
+          blocked = False
+          for dependency in report["dependencies"]:
+              if dependency.get("skip_reason"):
+                  blocked = True
+              for vulnerability in dependency.get("vulns", []):
+                  identifiers = {vulnerability["id"], *vulnerability.get("aliases", [])}
+                  if (
+                      dependency["name"] == "orjson"
+                      and dependency["version"] == "3.13.0"
+                      and identifiers & allowed
+                  ):
+                      ignored += 1
+                      print(f"Temporary exception: orjson 3.13.0 {vulnerability['id']}")
+                  else:
+                      blocked = True
+          sys.exit(1 if blocked or not ignored else 0)
+          PY
 
   unit-tests:
     name: Unit tests and coverage
